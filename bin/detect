@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# bin/detect <build-dir>
+# Always applies: the database is wanted for any app that lists this buildpack.
+
+echo "DB-IP City Lite"
+exit 0
