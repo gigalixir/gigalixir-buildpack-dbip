@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# bin/compile <build-dir> <cache-dir> <env-dir>
+#
+# Fetches the DB-IP City Lite database into <build-dir>/priv/geo/dbip-city-lite.mmdb.
+# Never fails the build: every path ends in exit 0, with or without a database.
+#
+# DBIP_BASE_URL and DBIP_TIMEOUT exist for the tests.
+
+unset GIT_DIR # avoid a GIT_DIR leaked from a previous build step
+
+BASE_URL="${DBIP_BASE_URL:-https://download.db-ip.com/free}"
+TIMEOUT="${DBIP_TIMEOUT:-300}"
+NAME="dbip-city-lite.mmdb"
+
+log() { echo "-----> dbip: $*"; }
+
+# Downloads one month's file to a temp file, verifies the gzip, and decompresses it to $2.
+fetch_month() {
+  local month="$1" out="$2" gz="$2.gz"
+
+  curl --fail --silent --show-error --location \
+    --connect-timeout 15 --max-time "$TIMEOUT" \
+    --output "$gz" "${BASE_URL}/dbip-city-lite-${month}.mmdb.gz" || return 1
+  gzip -t "$gz" || return 1
+  gzip -dc "$gz" >"$out" || return 1
+  rm -f "$gz"
+  [ -s "$out" ]
+}
+
+# Copies $1 to $2 through a temp file in $2's directory, so $2 is never half written.
+place() {
+  mkdir -p "$(dirname "$2")" || return 1
+  cp "$1" "$2.tmp.$$" || { rm -f "$2.tmp.$$"; return 1; }
+  mv -f "$2.tmp.$$" "$2" || { rm -f "$2.tmp.$$"; return 1; }
+}
+
+main() {
+  local build_dir cache_dir dest cache_file this_month prev_month month
+  mkdir -p "$1" "$2" || return 1
+  build_dir="$(cd "$1" && pwd)"
+  cache_dir="$(cd "$2" && pwd)"
+  dest="$build_dir/priv/geo/$NAME"
+  cache_file="$cache_dir/dbip/$NAME"
+
+  # the cache dir may be shared with other buildpacks, so stay inside dbip/
+  mkdir -p "$cache_dir/dbip" || return 1
+  work="$cache_dir/dbip/work.$$"
+  # global, not local: the trap runs after main returns
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work" || return 1
+
+  this_month="$(date -u +%Y-%m)"
+  prev_month="$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)"
+
+  for month in "$this_month" "$prev_month"; do
+    if [ -n "$month" ] && fetch_month "$month" "$work/$NAME"; then
+      log "downloaded the $month database"
+      place "$work/$NAME" "$cache_file" || log "could not update the cache"
+      place "$work/$NAME" "$dest" && return 0
+      log "could not write $dest"
+      return 1
+    fi
+    log "no usable $month database"
+  done
+
+  if [ -s "$cache_file" ]; then
+    log "download failed, using the cached database"
+    place "$cache_file" "$dest" && return 0
+    log "could not write $dest"
+    return 1
+  fi
+
+  log "no database available, continuing without one"
+  return 1
+}
+
+main "$1" "$2" || log "finished without a database"
+exit 0
